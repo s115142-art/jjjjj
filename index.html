@@ -1,0 +1,1827 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>海戰棋 (Battleship) - 雷達指揮中心</title>
+    <!-- 載入 Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- 載入 PeerJS 用於雙人點對點連線 -->
+    <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+    <!-- 載入 Inter 與 JetBrains Mono 字型 -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;900&family=JetBrains+Mono:wght@500;700;800&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --bg-deep: #040c18;
+            --panel-bg: rgba(8, 22, 42, 0.85);
+            --grid-bg: rgba(7, 26, 48, 0.92);
+            --grid-border: rgba(34, 211, 238, 0.22);
+            --accent-cyan: #22d3ee;
+            --accent-emerald: #10b981;
+            --accent-amber: #f59e0b;
+            --accent-red: #ef4444;
+        }
+
+        body {
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Microsoft JhengHei", sans-serif;
+            background: radial-gradient(circle at 50% 0%, #0b2545 0%, var(--bg-deep) 70%);
+            color: #e2e8f0;
+            min-height: 100vh;
+            overflow-x: hidden;
+        }
+
+        .font-mono-tech {
+            font-family: 'JetBrains Mono', monospace;
+        }
+
+        /* 雷達面板玻璃擬態與微光邊框 */
+        .radar-panel {
+            background: var(--panel-bg);
+            border: 1px solid rgba(34, 211, 238, 0.28);
+            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5), inset 0 0 16px rgba(34, 211, 238, 0.05);
+            backdrop-filter: blur(8px);
+        }
+
+        /* 棋盤外框容器 */
+        .board-grid {
+            display: grid;
+            grid-template-columns: repeat(10, minmax(0, 1fr));
+            grid-template-rows: repeat(10, minmax(0, 1fr));
+            background-color: var(--grid-bg);
+            border: 2px solid rgba(34, 211, 238, 0.5);
+            box-shadow: 0 0 24px rgba(6, 182, 212, 0.15), inset 0 0 20px rgba(0, 0, 0, 0.6);
+            position: relative;
+            overflow: hidden;
+            aspect-ratio: 1 / 1;
+            width: 100%;
+            border-radius: 0.5rem;
+        }
+
+        /* 雷達掃描線動畫 */
+        .radar-sweep {
+            position: absolute;
+            top: -50%;
+            left: -50%;
+            width: 200%;
+            height: 200%;
+            background: conic-gradient(
+                from 0deg,
+                transparent 0deg,
+                transparent 300deg,
+                rgba(34, 211, 238, 0.06) 335deg,
+                rgba(34, 211, 238, 0.22) 360deg
+            );
+            animation: radarSpin 6s linear infinite;
+            pointer-events: none;
+            z-index: 2;
+        }
+
+        @keyframes radarSpin {
+            from { transform: rotate(0deg); }
+            to { transform: rotate(360deg); }
+        }
+
+        /* 座標軸標籤 */
+        .coord-x {
+            display: grid;
+            grid-template-columns: repeat(10, minmax(0, 1fr));
+            text-align: center;
+            font-family: 'JetBrains Mono', monospace;
+            font-size: clamp(0.65rem, 1.8vw, 0.85rem);
+            font-weight: 700;
+            color: #67e8f9;
+        }
+
+        .coord-y {
+            display: grid;
+            grid-template-rows: repeat(10, minmax(0, 1fr));
+            align-items: center;
+            justify-items: center;
+            font-family: 'JetBrains Mono', monospace;
+            font-size: clamp(0.65rem, 1.8vw, 0.85rem);
+            font-weight: 700;
+            color: #67e8f9;
+            padding-right: 0.35rem;
+        }
+
+        /* 單一格子樣式 */
+        .cell {
+            position: relative;
+            border-right: 1px solid var(--grid-border);
+            border-bottom: 1px solid var(--grid-border);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            transition: background-color 0.15s ease, transform 0.1s ease;
+            z-index: 3;
+            cursor: default;
+            user-select: none;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        .cell:nth-child(10n) { border-right: none; }
+        .cell:nth-child(n+91) { border-bottom: none; }
+
+        /* 敵方棋盤互動準心效果 */
+        .board-enemy.active .cell:not(.hit):not(.miss):not(.sunk):not(.salvo-fired):not(.auto-empty):hover {
+            background-color: rgba(239, 68, 68, 0.28);
+            cursor: crosshair;
+            box-shadow: inset 0 0 8px rgba(239, 68, 68, 0.75);
+        }
+
+        /* 連射模式選取中準心 */
+        .cell.salvo-selected {
+            background-color: rgba(245, 158, 11, 0.45) !important;
+            box-shadow: inset 0 0 0 2px #fbbf24, 0 0 12px rgba(245, 158, 11, 0.75);
+        }
+        .cell.salvo-selected::after {
+            content: '◎';
+            color: #fef08a;
+            font-weight: 900;
+            font-size: clamp(0.8rem, 2.5vw, 1.2rem);
+            z-index: 5;
+        }
+
+        /* 連射模式已開火（中性標記，不逐格揭露紅白點） */
+        .cell.salvo-fired {
+            background-color: rgba(71, 85, 105, 0.58);
+            box-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.5);
+        }
+        .cell.salvo-fired::after {
+            content: '•';
+            color: #cbd5e1;
+            font-size: clamp(1rem, 2.8vw, 1.35rem);
+            font-weight: 900;
+            line-height: 1;
+        }
+
+        /* 禁止相鄰自動標記為無船 (×) */
+        .cell.auto-empty {
+            background-color: rgba(15, 23, 42, 0.68);
+        }
+        .cell.auto-empty::after {
+            content: '×';
+            color: rgba(148, 163, 184, 0.75);
+            font-weight: 700;
+            font-size: clamp(0.85rem, 2.2vw, 1.15rem);
+        }
+
+        /* 部署階段我方棋盤可點擊 */
+        .board-player.deploying .cell {
+            cursor: pointer;
+        }
+
+        /* 船艦本體（高對比實心色塊） */
+        .cell.ship {
+            box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.55);
+        }
+
+        /* 部署預覽顏色 */
+        .cell.preview-valid {
+            background-color: rgba(16, 185, 129, 0.68) !important;
+            box-shadow: inset 0 0 10px rgba(52, 211, 153, 0.95);
+        }
+
+        .cell.preview-invalid {
+            background-color: rgba(239, 68, 68, 0.68) !important;
+            box-shadow: inset 0 0 10px rgba(248, 113, 113, 0.95);
+        }
+
+        /* 擊中：紅色爆炸標記與閃爍震動 */
+        .cell.hit {
+            animation: hitShake 0.35s ease;
+        }
+
+        .cell.hit::after {
+            content: '';
+            width: 56%;
+            height: 56%;
+            border-radius: 50%;
+            background: radial-gradient(circle, #fef08a 0%, #ef4444 55%, #7f1d1d 100%);
+            box-shadow: 0 0 12px #ef4444;
+            animation: pulseBoom 1.6s infinite alternate;
+            z-index: 4;
+        }
+
+        /* 未擊中：白色水花與波紋 */
+        .cell.miss::after {
+            content: '';
+            width: 34%;
+            height: 34%;
+            border-radius: 50%;
+            background: rgba(226, 232, 240, 0.88);
+            box-shadow: 0 0 6px rgba(255, 255, 255, 0.65);
+        }
+
+        .cell.miss::before {
+            content: '';
+            position: absolute;
+            width: 75%;
+            height: 75%;
+            border-radius: 50%;
+            border: 1.5px solid rgba(186, 230, 253, 0.65);
+            animation: ripple 0.8s ease-out forwards;
+        }
+
+        /* 擊沉：顯露完整高對比實心色塊並加上斜線與沉沒標記 */
+        .cell.sunk {
+            box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.9), inset 0 0 12px rgba(0, 0, 0, 0.55);
+        }
+
+        .cell.sunk::before {
+            content: '';
+            position: absolute;
+            inset: 0;
+            background: repeating-linear-gradient(
+                -45deg,
+                rgba(0, 0, 0, 0.3),
+                rgba(0, 0, 0, 0.3) 4px,
+                transparent 4px,
+                transparent 8px
+            );
+            pointer-events: none;
+        }
+
+        .cell.sunk::after {
+            content: '✕';
+            color: #ffffff;
+            font-weight: 900;
+            font-size: clamp(0.75rem, 2.2vw, 1.15rem);
+            text-shadow: 0 0 6px rgba(0, 0, 0, 0.95), 0 0 4px #ef4444;
+            z-index: 4;
+        }
+
+        /* 動畫關鍵影格 */
+        @keyframes hitShake {
+            0%, 100% { transform: translateX(0); }
+            25% { transform: translateX(-3px); }
+            50% { transform: translateX(3px); }
+            75% { transform: translateX(-2px); }
+        }
+
+        @keyframes pulseBoom {
+            from { transform: scale(0.9); filter: brightness(0.95); }
+            to { transform: scale(1.1); filter: brightness(1.25); }
+        }
+
+        @keyframes ripple {
+            0% { transform: scale(0.3); opacity: 1; }
+            100% { transform: scale(1.15); opacity: 0; }
+        }
+
+        /* 科技感按鈕微互動 */
+        .btn-tech {
+            transition: all 0.18s ease;
+        }
+        .btn-tech:hover:not(:disabled) {
+            transform: translateY(-1px);
+            filter: brightness(1.12);
+        }
+        .btn-tech:active:not(:disabled) {
+            transform: translateY(0px) scale(0.98);
+        }
+        .btn-tech:disabled {
+            opacity: 0.45;
+            cursor: not-allowed;
+        }
+
+        /* 自訂捲軸（戰報日誌） */
+        ::-webkit-scrollbar {
+            width: 6px;
+            height: 6px;
+        }
+        ::-webkit-scrollbar-track {
+            background: rgba(15, 23, 42, 0.5);
+            border-radius: 3px;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: rgba(34, 211, 238, 0.4);
+            border-radius: 3px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: rgba(34, 211, 238, 0.7);
+        }
+    </style>
+</head>
+<body class="py-4 px-3 sm:px-6 flex flex-col items-center">
+
+    <!-- 頁首標題與狀態列 -->
+    <header class="w-full max-w-6xl mb-4 radar-panel rounded-2xl px-4 py-3 sm:px-6 sm:py-4 flex flex-col md:flex-row items-center justify-between gap-3">
+        <div class="flex items-center gap-3">
+            <div class="w-10 h-10 rounded-xl bg-cyan-500/20 border border-cyan-400/50 flex items-center justify-center shadow-[0_0_15px_rgba(34,211,238,0.3)]">
+                <!-- 雷達圖示 SVG -->
+                <svg class="w-6 h-6 text-cyan-300" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <circle cx="12" cy="12" r="9"></circle>
+                    <circle cx="12" cy="12" r="5"></circle>
+                    <path d="M12 12l6.36-6.36"></path>
+                    <circle cx="12" cy="12" r="1.5" fill="currentColor"></circle>
+                </svg>
+            </div>
+            <div>
+                <h1 class="text-xl sm:text-2xl font-black tracking-wider text-white flex items-center gap-2">
+                    海戰棋 <span class="text-cyan-400 font-mono-tech text-base sm:text-lg font-bold">BATTLESHIP</span>
+                </h1>
+                <p class="text-xs text-cyan-200/70 tracking-wide">深色海洋雷達指揮中心</p>
+            </div>
+        </div>
+
+        <!-- 階段指示與統計 -->
+        <div class="flex flex-wrap items-center justify-center gap-2 sm:gap-3 text-xs sm:text-sm">
+            <div id="modeBadge" class="px-3 py-1.5 rounded-lg bg-cyan-500/15 border border-cyan-400/40 text-cyan-200 font-bold tracking-wide">
+                模式：連擊制 (Hit = Shoot Again)
+            </div>
+            <div id="phaseBadge" class="px-3 py-1.5 rounded-lg bg-amber-500/20 border border-amber-400/50 text-amber-300 font-bold tracking-wide">
+                ● 部署階段
+            </div>
+            <div class="px-3 py-1.5 rounded-lg bg-slate-900/70 border border-slate-700 text-slate-300 font-mono-tech">
+                射擊: <span id="shotCount" class="text-cyan-300 font-bold">0</span> | 命中率: <span id="hitRate" class="text-emerald-400 font-bold">0%</span>
+            </div>
+        </div>
+    </header>
+
+    <!-- 即時戰況訊息欄 -->
+    <div class="w-full max-w-6xl mb-4 radar-panel rounded-xl px-4 py-2.5 flex items-center gap-3 border-l-4 border-l-cyan-400">
+        <span class="text-cyan-400 text-sm font-bold shrink-0">【戰況通報】</span>
+        <div id="statusMessage" class="text-sm sm:text-base text-slate-100 font-medium break-words">
+            請在「我方艦隊」棋盤部署你的 5 艘船艦，或點擊「隨機佈置」快速開始。
+        </div>
+    </div>
+
+    <!-- 雙人連線 / 單人模式大廳 -->
+    <section id="lobbyPanel" class="w-full max-w-6xl mb-4 radar-panel rounded-xl p-3 sm:px-5 sm:py-3.5 border border-cyan-400/40 flex flex-col lg:flex-row items-center justify-between gap-3">
+        <div class="flex flex-wrap items-center justify-center lg:justify-start gap-2 text-xs sm:text-sm">
+            <span class="font-bold text-cyan-300">🌐 對戰模式：</span>
+            <button id="btnModeAI" class="btn-tech px-3 py-1.5 rounded-lg bg-cyan-500/30 border border-cyan-300 text-white font-bold">
+                🤖 單人對戰 AI
+            </button>
+            <button id="btnHostRoom" class="btn-tech px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-emerald-900/60 border border-emerald-500/50 text-emerald-300 font-bold">
+                🏠 建立雙人房間
+            </button>
+            <div class="flex items-center gap-1.5">
+                <input id="inputRoomId" type="text" placeholder="輸入 6 碼房號" maxlength="6" class="w-32 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-600 text-cyan-200 font-mono-tech uppercase text-xs sm:text-sm focus:outline-none focus:border-cyan-400">
+                <button id="btnJoinRoom" class="btn-tech px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-cyan-900/60 border border-cyan-500/50 text-cyan-200 font-bold">
+                    🚪 加入房間
+                </button>
+            </div>
+        </div>
+        <div id="connectionStatus" class="flex items-center gap-2 text-xs sm:text-sm font-mono-tech text-slate-300">
+            <span class="w-2.5 h-2.5 rounded-full bg-slate-500"></span>
+            <span>目前為單人模式（對戰電腦 AI）</span>
+        </div>
+    </section>
+
+    <!-- 規則書 -->
+    <section class="w-full max-w-6xl mb-4 radar-panel rounded-xl p-3 sm:px-5 sm:py-3.5 border-l-4 border-l-amber-400">
+        <h2 class="text-sm sm:text-base font-bold text-amber-300 mb-2 flex items-center gap-2">
+            <span>📖</span> 規則書
+        </h2>
+        <div class="text-xs sm:text-sm text-slate-200 leading-relaxed space-y-1">
+            <p>1.每人每回合開 1 發砲，擊中敵船就繼續開火，落空則換人。</p>
+            <p>2.擺放船艦時周圍一圈（含對角線）不可有其他船艦。</p>
+            <p>🎉率先擊沉敵對所有軍艦則獲勝🎉</p>
+        </div>
+    </section>
+
+    <!-- 軍艦色塊圖例 -->
+    <section class="w-full max-w-6xl mb-4 radar-panel rounded-xl p-3 sm:px-4 flex flex-col md:flex-row items-center justify-between gap-2.5">
+        <div class="text-xs sm:text-sm font-bold text-cyan-300 shrink-0">軍艦色塊圖例：</div>
+        <div id="shipLegend" class="flex flex-wrap items-center justify-center md:justify-end gap-2 sm:gap-3 text-xs">
+            <!-- 由 JS 動態生成高對比實心色塊圖例 -->
+        </div>
+    </section>
+
+    <!-- 部署階段控制列 -->
+    <section id="deployControls" class="w-full max-w-6xl mb-5 radar-panel rounded-xl p-3 sm:p-4 flex flex-col gap-4">
+        <!-- 規則設定列（戰鬥模式切換 + 禁止相鄰開關） -->
+        <div class="flex flex-col lg:flex-row items-center justify-between gap-3 border-b border-cyan-500/20 pb-3">
+            <div class="flex flex-wrap items-center justify-center lg:justify-start gap-2 text-xs sm:text-sm">
+                <span class="font-bold text-cyan-300 mr-1">戰鬥模式：</span>
+                <label class="cursor-pointer flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800/90 border border-slate-600 hover:border-cyan-400 transition">
+                    <input type="radio" name="battleMode" value="standard" class="accent-cyan-400">
+                    <span>標準回合制</span>
+                </label>
+                <label class="cursor-pointer flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800/90 border border-slate-600 hover:border-cyan-400 transition">
+                    <input type="radio" name="battleMode" value="streak" checked class="accent-cyan-400">
+                    <span>連擊制 (Hit = Shoot Again)</span>
+                </label>
+                <label class="cursor-pointer flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800/90 border border-slate-600 hover:border-cyan-400 transition">
+                    <input type="radio" name="battleMode" value="salvo" class="accent-cyan-400">
+                    <span>連射模式 (Salvo Mode)</span>
+                </label>
+            </div>
+
+            <label class="cursor-pointer flex items-center gap-2 px-3 py-1.5 rounded-lg bg-amber-950/40 border border-amber-500/40 text-amber-200 text-xs sm:text-sm font-bold hover:bg-amber-900/40 transition">
+                <input type="checkbox" id="chkNoAdjacent" checked class="w-4 h-4 accent-amber-400 rounded">
+                <span>禁止相鄰規則：擺放船艦時周圍一圈（含對角線）不能有其他船艦。戰鬥中擊中船艦時會自動將對角線 4 格標記為無船 (×)；擊沉整艘船時會自動將周圍整圈標記為無船 (×)。</span>
+            </label>
+        </div>
+
+        <div class="flex flex-col lg:flex-row items-center justify-between gap-4">
+            <!-- 待放置船艦選擇 -->
+            <div class="flex flex-wrap items-center justify-center lg:justify-start gap-2" id="shipSelector">
+                <!-- 由 JS 動態生成船艦按鈕 -->
+            </div>
+
+            <!-- 操作按鈕組 -->
+            <div class="flex flex-wrap items-center justify-center gap-2">
+                <button id="btnRotate" class="btn-tech px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-cyan-500/40 text-cyan-200 text-sm font-bold flex items-center gap-1.5">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
+                    </svg>
+                    方向：<span id="orientationLabel" class="text-emerald-300">水平</span> (R)
+                </button>
+                <button id="btnRandom" class="btn-tech px-3.5 py-2 rounded-lg bg-cyan-900/60 hover:bg-cyan-800/70 border border-cyan-400/50 text-cyan-100 text-sm font-bold">
+                    🎲 隨機佈置
+                </button>
+                <button id="btnClear" class="btn-tech px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-red-900/50 border border-slate-600 hover:border-red-400/60 text-slate-200 text-sm font-bold">
+                    ↺ 清空重擺
+                </button>
+                <button id="btnStart" disabled class="btn-tech px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 border border-emerald-400 text-white text-sm font-black tracking-wide shadow-lg shadow-emerald-900/50">
+                    ▶ 開始戰鬥
+                </button>
+            </div>
+        </div>
+    </section>
+
+    <!-- 連射模式專用操作列 -->
+    <section id="salvoControls" class="hidden w-full max-w-6xl mb-4 radar-panel rounded-xl px-4 py-3 flex-col sm:flex-row items-center justify-between gap-3 border border-amber-400/50 bg-amber-950/20">
+        <div class="text-sm text-amber-200 font-bold flex items-center gap-2">
+            <span>🎯 連射模式 (Salvo)：</span>
+            <span>本回合已選取 <strong id="salvoSelectedCount" class="font-mono-tech text-lg text-white">0</strong> / <strong id="salvoMaxCount" class="font-mono-tech text-lg text-amber-300">5</strong> 個座標</span>
+        </div>
+        <div class="flex items-center gap-2">
+            <button id="btnClearSalvo" class="btn-tech px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 text-xs sm:text-sm font-bold">
+                清空選取
+            </button>
+            <button id="btnFireSalvo" disabled class="btn-tech px-5 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 border border-amber-300 text-white text-sm font-black tracking-wide shadow-lg shadow-amber-900/50">
+                🔥 發射齊射
+            </button>
+        </div>
+    </section>
+
+    <!-- 雙棋盤主區域 -->
+    <main class="w-full max-w-6xl grid grid-cols-1 lg:grid-cols-2 gap-5 lg:gap-6 items-start">
+
+        <!-- 左側：我方海域 -->
+        <div class="radar-panel rounded-2xl p-3 sm:p-5 flex flex-col gap-3">
+            <div class="flex items-center justify-between border-b border-cyan-500/20 pb-2">
+                <h2 class="text-base sm:text-lg font-bold text-cyan-300 flex items-center gap-2">
+                    <span class="w-2.5 h-2.5 rounded-full bg-cyan-400 shadow-[0_0_8px_#22d3ee]"></span>
+                    我方艦隊 (10×10)
+                </h2>
+                <span class="text-xs font-mono-tech text-slate-400">存活船艦: <strong id="playerAliveCount" class="text-emerald-400 text-sm">5</strong>/5</span>
+            </div>
+
+            <div class="flex flex-col">
+                <div class="flex pl-6 sm:pl-7 mb-1">
+                    <div id="playerCoordX" class="coord-x w-full"></div>
+                </div>
+                <div class="flex">
+                    <div id="playerCoordY" class="coord-y w-6 sm:w-7 shrink-0"></div>
+                    <div id="playerBoard" class="board-grid board-player deploying">
+                        <div class="radar-sweep"></div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 我方船艦狀態清單 -->
+            <div id="playerFleetStatus" class="grid grid-cols-5 gap-1.5 pt-2 text-[10px] sm:text-xs"></div>
+        </div>
+
+        <!-- 右側：敵方海域 -->
+        <div class="radar-panel rounded-2xl p-3 sm:p-5 flex flex-col gap-3">
+            <div class="flex items-center justify-between border-b border-red-500/25 pb-2">
+                <h2 class="text-base sm:text-lg font-bold text-red-400 flex items-center gap-2">
+                    <span class="w-2.5 h-2.5 rounded-full bg-red-500 shadow-[0_0_8px_#ef4444]"></span>
+                    敵方海域 (10×10)
+                </h2>
+                <span class="text-xs font-mono-tech text-slate-400">剩餘敵艦: <strong id="enemyAliveCount" class="text-red-400 text-sm">5</strong>/5</span>
+            </div>
+
+            <div class="flex flex-col">
+                <div class="flex pl-6 sm:pl-7 mb-1">
+                    <div id="enemyCoordX" class="coord-x w-full"></div>
+                </div>
+                <div class="flex">
+                    <div id="enemyCoordY" class="coord-y w-6 sm:w-7 shrink-0"></div>
+                    <div id="enemyBoard" class="board-grid board-enemy">
+                        <div class="radar-sweep" style="animation-delay: -3s;"></div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 敵方船艦狀態清單 -->
+            <div id="enemyFleetStatus" class="grid grid-cols-5 gap-1.5 pt-2 text-[10px] sm:text-xs"></div>
+        </div>
+    </main>
+
+    <!-- 戰鬥中底部重啟按鈕與戰報日誌 -->
+    <section id="battleFooter" class="hidden w-full max-w-6xl mt-5 flex-col gap-3">
+        <div class="radar-panel rounded-xl p-3 sm:p-4">
+            <div class="flex items-center justify-between border-b border-cyan-500/20 pb-2 mb-2">
+                <h3 class="text-sm font-bold text-cyan-300">📜 戰報日誌</h3>
+                <button id="btnRestartMid" class="btn-tech px-3 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 border border-slate-600 text-slate-300 text-xs font-bold">
+                    ↺ 重新開始新局
+                </button>
+            </div>
+            <div id="battleLog" class="max-h-40 overflow-y-auto flex flex-col gap-1 text-xs sm:text-sm text-slate-300 font-mono-tech pr-1">
+                <!-- 戰報動態插入 -->
+            </div>
+        </div>
+    </section>
+
+    <!-- 遊戲結束結算彈窗 -->
+    <div id="gameOverModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4">
+        <div class="radar-panel rounded-2xl max-w-md w-full p-6 text-center border-2 border-cyan-400/60 flex flex-col items-center gap-4">
+            <div id="modalIcon" class="text-5xl">🏆</div>
+            <h2 id="modalTitle" class="text-2xl sm:text-3xl font-black text-white">海域制霸！</h2>
+            <p id="modalSubtitle" class="text-slate-300 text-sm sm:text-base">你已成功擊沉敵方全數艦隊！</p>
+            <div class="w-full grid grid-cols-2 gap-3 bg-slate-900/70 rounded-xl p-3 border border-slate-700 font-mono-tech text-sm">
+                <div>
+                    <div class="text-slate-400 text-xs">總射擊數</div>
+                    <div id="finalShots" class="text-cyan-300 font-bold text-lg">0</div>
+                </div>
+                <div>
+                    <div class="text-slate-400 text-xs">最終命中率</div>
+                    <div id="finalAccuracy" class="text-emerald-400 font-bold text-lg">0%</div>
+                </div>
+            </div>
+            <button id="btnPlayAgain" class="btn-tech w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-base tracking-wider border border-emerald-400 shadow-lg shadow-emerald-900/50">
+                ↺ 再玩一局
+            </button>
+        </div>
+    </div>
+
+    <script>
+        const BOARD_SIZE = 10;
+        const COLS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'];
+        // 使用 Unicode 轉義碼，確保在任何電腦與瀏覽器編碼下皆顯示正確繁體中文軍艦名稱
+        const FLEET_CONFIG = [
+            { id: 'carrier', name: '\u822a\u7a7a\u6bcd\u8266', length: 5, color: '#ff7043' },    // 航空母艦（亮橘色）
+            { id: 'battleship', name: '\u6230\u8266', length: 4, color: '#29b6f6' },     // 戰艦（亮藍色）
+            { id: 'cruiser', name: '\u5de1\u6d0b\u8266', length: 3, color: '#66bb6a' },      // 巡洋艦（翠綠色）
+            { id: 'submarine', name: '\u6f5b\u6c34\u8247', length: 3, color: '#ab47bc' },    // 潛水艇（亮紫色）
+            { id: 'destroyer', name: '\u9a45\u9010\u8266', length: 2, color: '#ffee58' }     // 驅逐艦（亮黃色）
+        ];
+
+        const MODE_LABELS = {
+            standard: '標準回合制',
+            streak: '連擊制 (Hit = Shoot Again)',
+            salvo: '連射模式 (Salvo Mode)'
+        };
+
+        // 遊戲狀態管理
+        const state = {
+            phase: 'deploy', // 'deploy' | 'battle' | 'gameover'
+            turn: 'player',  // 'player' | 'ai'
+            playMode: 'ai',  // 'ai' | 'pvp'
+            isHost: false,
+            peer: null,
+            conn: null,
+            roomId: '',
+            localReady: false,
+            remoteReady: false,
+            battleMode: 'streak', // 'standard' | 'streak' | 'salvo'（預設連擊制）
+            noAdjacent: true,
+            orientation: 'horizontal', // 'horizontal' | 'vertical'
+            selectedShipId: 'carrier',
+            playerBoard: [], // 10x10 matrix: { shipId, attacked, salvoFired, autoEmpty }
+            enemyBoard: [],
+            playerShips: [], // { id, name, length, color, coords: [], hits: 0, sunk: false }
+            enemyShips: [],
+            salvoSelection: [], // [{ r, c }]
+            playerShots: 0,
+            playerHits: 0,
+            aiShotsTaken: new Set(),
+            // AI 追擊狀態 (Hunt & Target)
+            aiMode: 'hunt', // 'hunt' | 'target'
+            aiTargetQueue: []
+        };
+
+        // DOM 元素快取
+        const el = {
+            playerBoard: document.getElementById('playerBoard'),
+            enemyBoard: document.getElementById('enemyBoard'),
+            playerCoordX: document.getElementById('playerCoordX'),
+            playerCoordY: document.getElementById('playerCoordY'),
+            enemyCoordX: document.getElementById('enemyCoordX'),
+            enemyCoordY: document.getElementById('enemyCoordY'),
+            shipLegend: document.getElementById('shipLegend'),
+            shipSelector: document.getElementById('shipSelector'),
+            btnModeAI: document.getElementById('btnModeAI'),
+            btnHostRoom: document.getElementById('btnHostRoom'),
+            btnJoinRoom: document.getElementById('btnJoinRoom'),
+            inputRoomId: document.getElementById('inputRoomId'),
+            connectionStatus: document.getElementById('connectionStatus'),
+            chkNoAdjacent: document.getElementById('chkNoAdjacent'),
+            modeBadge: document.getElementById('modeBadge'),
+            salvoControls: document.getElementById('salvoControls'),
+            salvoSelectedCount: document.getElementById('salvoSelectedCount'),
+            salvoMaxCount: document.getElementById('salvoMaxCount'),
+            btnClearSalvo: document.getElementById('btnClearSalvo'),
+            btnFireSalvo: document.getElementById('btnFireSalvo'),
+            battleLog: document.getElementById('battleLog'),
+            btnRotate: document.getElementById('btnRotate'),
+            orientationLabel: document.getElementById('orientationLabel'),
+            btnRandom: document.getElementById('btnRandom'),
+            btnClear: document.getElementById('btnClear'),
+            btnStart: document.getElementById('btnStart'),
+            deployControls: document.getElementById('deployControls'),
+            battleFooter: document.getElementById('battleFooter'),
+            btnRestartMid: document.getElementById('btnRestartMid'),
+            statusMessage: document.getElementById('statusMessage'),
+            phaseBadge: document.getElementById('phaseBadge'),
+            shotCount: document.getElementById('shotCount'),
+            hitRate: document.getElementById('hitRate'),
+            playerAliveCount: document.getElementById('playerAliveCount'),
+            enemyAliveCount: document.getElementById('enemyAliveCount'),
+            playerFleetStatus: document.getElementById('playerFleetStatus'),
+            enemyFleetStatus: document.getElementById('enemyFleetStatus'),
+            gameOverModal: document.getElementById('gameOverModal'),
+            modalIcon: document.getElementById('modalIcon'),
+            modalTitle: document.getElementById('modalTitle'),
+            modalSubtitle: document.getElementById('modalSubtitle'),
+            finalShots: document.getElementById('finalShots'),
+            finalAccuracy: document.getElementById('finalAccuracy'),
+            btnPlayAgain: document.getElementById('btnPlayAgain')
+        };
+
+        // 渲染軍艦高對比色塊圖例
+        function renderLegend() {
+            el.shipLegend.innerHTML = FLEET_CONFIG.map(cfg => `
+                <div class="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-900/75 border border-slate-700">
+                    <span class="w-3.5 h-3.5 rounded-sm inline-block border border-white/40 shadow-sm" style="background-color: ${cfg.color};"></span>
+                    <span class="font-bold text-slate-200">${cfg.name}</span>
+                    <span class="text-slate-400 font-mono-tech">(${cfg.length}格)</span>
+                </div>
+            `).join('');
+        }
+
+        // 寫入戰報日誌
+        function addLog(msg, colorClass = 'text-slate-300') {
+            const entry = document.createElement('div');
+            const time = new Date().toLocaleTimeString('zh-TW', { hour12: false });
+            entry.className = `border-b border-slate-800/70 pb-1 ${colorClass}`;
+            entry.textContent = `[${time}] ${msg}`;
+            el.battleLog.prepend(entry);
+        }
+
+        // 更新頂部狀態訊息
+        function setStatusMessage(msg, type = 'normal') {
+            el.statusMessage.textContent = msg;
+            el.statusMessage.className = 'text-sm sm:text-base font-medium break-words ' + (
+                type === 'hit' ? 'text-red-300' :
+                type === 'win' ? 'text-emerald-300' :
+                type === 'warn' ? 'text-amber-300' :
+                type === 'success' ? 'text-cyan-200' : 'text-slate-100'
+            );
+        }
+
+        // 更新階段徽章
+        function updatePhaseBadge(text, color) {
+            const styles = {
+                amber: 'bg-amber-500/20 border-amber-400/50 text-amber-300',
+                cyan: 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200',
+                emerald: 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300',
+                red: 'bg-red-500/20 border-red-400/50 text-red-300'
+            };
+            el.phaseBadge.className = `px-3 py-1.5 rounded-lg border font-bold tracking-wide ${styles[color] || styles.cyan}`;
+            el.phaseBadge.textContent = text;
+        }
+
+        // 更新射擊數與命中率
+        function updateStats() {
+            el.shotCount.textContent = state.playerShots;
+            const rate = state.playerShots === 0 ? 0 : Math.round((state.playerHits / state.playerShots) * 100);
+            el.hitRate.textContent = `${rate}%`;
+        }
+
+        // 初始化座標標籤 (A-J, 1-10)
+        function initCoords() {
+            const xHtml = COLS.map(c => `<div>${c}</div>`).join('');
+            const yHtml = Array.from({ length: BOARD_SIZE }, (_, i) => `<div>${i + 1}</div>`).join('');
+            el.playerCoordX.innerHTML = xHtml;
+            el.enemyCoordX.innerHTML = xHtml;
+            el.playerCoordY.innerHTML = yHtml;
+            el.enemyCoordY.innerHTML = yHtml;
+        }
+
+        // 建立空白 10x10 矩陣
+        function createEmptyBoard() {
+            return Array.from({ length: BOARD_SIZE }, () =>
+                Array.from({ length: BOARD_SIZE }, () => ({
+                    shipId: null,
+                    attacked: false,
+                    salvoFired: false,
+                    autoEmpty: false
+                }))
+            );
+        }
+
+        // 重置遊戲回到部署階段
+        function resetGame() {
+            state.phase = 'deploy';
+            state.turn = 'player';
+            state.orientation = 'horizontal';
+            state.selectedShipId = FLEET_CONFIG[0].id;
+            state.localReady = false;
+            state.remoteReady = false;
+            state.playerBoard = createEmptyBoard();
+            state.enemyBoard = createEmptyBoard();
+            state.playerShips = [];
+            state.enemyShips = [];
+            state.salvoSelection = [];
+            state.playerShots = 0;
+            state.playerHits = 0;
+            state.aiShotsTaken.clear();
+            state.aiMode = 'hunt';
+            state.aiTargetQueue = [];
+
+            el.orientationLabel.textContent = '水平';
+            el.deployControls.classList.remove('hidden');
+            el.salvoControls.classList.add('hidden');
+            el.salvoControls.classList.remove('flex');
+            el.battleFooter.classList.add('hidden');
+            el.battleFooter.classList.remove('flex');
+            el.battleLog.innerHTML = '';
+            el.gameOverModal.classList.add('hidden');
+            el.gameOverModal.classList.remove('flex');
+            el.playerBoard.classList.add('deploying');
+            el.enemyBoard.classList.remove('active');
+
+            el.modeBadge.textContent = `模式：MODELABELS[state.battleMode]{state.noAdjacent ? ' | 禁止相鄰' : ''}`;
+            updatePhaseBadge('● 部署階段', 'amber');
+            setStatusMessage('請在「我方艦隊」棋盤部署你的 5 艘船艦，或點擊「隨機佈置」快速開始。');
+            updateStats();
+            renderLegend();
+            renderBoards();
+            renderShipSelector();
+            renderFleetStatus();
+        }
+
+        // 渲染雙棋盤
+        function renderBoards() {
+            renderSingleBoard(el.playerBoard, state.playerBoard, true);
+            renderSingleBoard(el.enemyBoard, state.enemyBoard, false);
+        }
+
+        // 渲染單一棋盤
+        function renderSingleBoard(container, boardData, isPlayer) {
+            const sweep = container.querySelector('.radar-sweep');
+            container.innerHTML = '';
+            if (sweep) container.appendChild(sweep);
+
+            const ships = isPlayer ? state.playerShips : state.enemyShips;
+
+            for (let r = 0; r < BOARD_SIZE; r++) {
+                for (let c = 0; c < BOARD_SIZE; c++) {
+                    const cellData = boardData[r][c];
+                    const cell = document.createElement('div');
+                    cell.className = 'cell';
+                    cell.dataset.r = r;
+                    cell.dataset.c = c;
+
+                    const ship = cellData.shipId ? ships.find(s => s.id === cellData.shipId) : null;
+
+                    // 顯示高對比實心色塊：我方船艦部署即顯示，敵方船艦擊沉後顯露完整色塊
+                    if (ship) {
+                        if (ship.sunk) {
+                            cell.classList.add('sunk');
+                            cell.style.backgroundColor = ship.color;
+                        } else if (isPlayer) {
+                            cell.classList.add('ship');
+                            cell.style.backgroundColor = ship.color;
+                        }
+                    }
+
+                    // 禁止相鄰規則自動標記無船 (×)
+                    if (cellData.autoEmpty && !cellData.attacked && !(ship && ship.sunk)) {
+                        cell.classList.add('auto-empty');
+                    }
+
+                    // 攻擊標記
+                    if (cellData.attacked) {
+                        if (ship && ship.sunk) {
+                            // 沉沒已處理樣式
+                        } else if (cellData.salvoFired) {
+                            // 連射模式中性標記（不逐格揭露紅白點）
+                            cell.classList.add('salvo-fired');
+                        } else if (cellData.shipId) {
+                            cell.classList.add('hit');
+                        } else {
+                            cell.classList.add('miss');
+                        }
+                    }
+
+                    // 連射模式選取中準心
+                    if (!isPlayer && state.salvoSelection.some(pt => pt.r === r && pt.c === c)) {
+                        cell.classList.add('salvo-selected');
+                    }
+
+                    // 綁定互動事件
+                    if (isPlayer) {
+                        cell.addEventListener('mouseenter', () => handleDeployPreview(r, c));
+                        cell.addEventListener('mouseleave', clearDeployPreview);
+                        cell.addEventListener('click', () => handleDeployClick(r, c));
+                    } else {
+                        cell.addEventListener('click', () => handleEnemyCellClick(r, c));
+                    }
+
+                    container.appendChild(cell);
+                }
+            }
+        }
+
+        // 渲染部署階段的船艦選擇按鈕
+        function renderShipSelector() {
+            el.shipSelector.innerHTML = '';
+            let allPlaced = true;
+
+            FLEET_CONFIG.forEach(cfg => {
+                const isPlaced = state.playerShips.some(s => s.id === cfg.id);
+                if (!isPlaced) allPlaced = false;
+
+                const btn = document.createElement('button');
+                const isSelected = state.selectedShipId === cfg.id && !isPlaced;
+                btn.className = `btn-tech px-3 py-1.5 rounded-lg text-xs sm:text-sm font-bold border flex items-center gap-1.5 ${
+                    isPlaced
+                        ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-400/70 line-through'
+                        : isSelected
+                            ? 'bg-cyan-500/30 border-cyan-300 text-white shadow-[0_0_12px_rgba(34,211,238,0.4)]'
+                            : 'bg-slate-800/80 border-slate-600 text-slate-300 hover:border-cyan-400/60'
+                }`;
+                btn.innerHTML = `<span class="w-3 h-3 rounded-sm inline-block border border-white/40" style="background-color:cfg.color"></span>{cfg.name} <span class="font-mono-tech text-[11px] opacity-80">(${cfg.length})</span>`;
+                btn.disabled = isPlaced;
+                btn.addEventListener('click', () => {
+                    state.selectedShipId = cfg.id;
+                    renderShipSelector();
+                });
+                el.shipSelector.appendChild(btn);
+            });
+
+            el.btnStart.disabled = !allPlaced;
+            if (allPlaced && state.phase === 'deploy') {
+                if (state.playMode === 'pvp') {
+                    el.btnStart.textContent = state.localReady ? '⏳ 等待對手準備...' : '▶ 準備就緒';
+                    el.btnStart.disabled = state.localReady;
+                    setStatusMessage(
+                        state.localReady
+                            ? '你已準備就緒，等待對手部署完成...'
+                            : '所有船艦已部署完成！請點擊「準備就緒」通知對手。',
+                        'success'
+                    );
+                } else {
+                    el.btnStart.textContent = '▶ 開始戰鬥';
+                    setStatusMessage('所有船艦已部署完成！請點擊「開始戰鬥」進入對戰。', 'success');
+                }
+            }
+        }
+
+        // 渲染雙方剩餘艦隊狀態列
+        function renderFleetStatus() {
+            const renderList = (container, ships, isEnemy) => {
+                container.innerHTML = FLEET_CONFIG.map(cfg => {
+                    const ship = ships.find(s => s.id === cfg.id);
+                    const isSunk = ship && ship.sunk;
+                    const dots = Array.from({ length: cfg.length }, (_, i) => {
+                        const hit = isSunk || (ship && i < ship.hits && !isEnemy);
+                        return `<span class="w-1.5 h-1.5 rounded-full" style="background-color: ${isSunk ? '#ef4444' : hit ? '#fbbf24' : cfg.color}"></span>`;
+                    }).join('');
+                    return `
+                        <div class="px-1.5 py-1 rounded border flex flex-col items-center justify-center gap-1 ${
+                            isSunk
+                                ? 'bg-red-950/50 border-red-500/50 text-red-400 line-through'
+                                : 'bg-slate-900/60 border-slate-700/80 text-slate-300'
+                        }">
+                            <span class="truncate font-medium flex items-center gap-1 max-w-full">
+                                <span class="w-2 h-2 rounded-sm inline-block shrink-0" style="background-color: ${cfg.color}"></span>
+                                <span class="truncate">${cfg.name}</span>
+                            </span>
+                            <div class="flex gap-0.5">${dots}</div>
+                        </div>
+                    `;
+                }).join('');
+            };
+
+            renderList(el.playerFleetStatus, state.playerShips, false);
+            renderList(el.enemyFleetStatus, state.enemyShips, true);
+
+            const pAlive = state.playerShips.length === 0 ? 5 : state.playerShips.filter(s => !s.sunk).length;
+            const eAlive = state.enemyShips.length === 0 ? 5 : state.enemyShips.filter(s => !s.sunk).length;
+            el.playerAliveCount.textContent = pAlive;
+            el.enemyAliveCount.textContent = eAlive;
+        }
+
+        // 取得放置座標陣列並檢查合法性（含禁止相鄰規則）
+        function getPlacementCoords(board, r, c, length, orientation) {
+            const coords = [];
+            let valid = true;
+
+            for (let i = 0; i < length; i++) {
+                const nr = orientation === 'vertical' ? r + i : r;
+                const nc = orientation === 'horizontal' ? c + i : c;
+
+                if (nr >= BOARD_SIZE || nc >= BOARD_SIZE || nr < 0 || nc < 0) {
+                    valid = false;
+                } else {
+                    if (board[nr][nc].shipId) {
+                        valid = false;
+                    }
+                    // 若開啟禁止相鄰規則，檢查周圍 8 格（含對角線）是否已有其他船艦
+                    if (state.noAdjacent) {
+                        for (let dr = -1; dr <= 1; dr++) {
+                            for (let dc = -1; dc <= 1; dc++) {
+                                const ar = nr + dr;
+                                const ac = nc + dc;
+                                if (ar >= 0 && ar < BOARD_SIZE && ac >= 0 && ac < BOARD_SIZE) {
+                                    if (board[ar][ac].shipId) {
+                                        valid = false;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    coords.push({ r: nr, c: nc });
+                }
+            }
+
+            return { coords, valid };
+        }
+
+        // 擊中時（尚未擊沉）若開啟禁止相鄰規則且非連射模式，自動將對角線 4 格標記為無船 (×)
+        function markDiagonalEmpty(board, r, c, isPlayerBoard) {
+            if (!state.noAdjacent || state.battleMode === 'salvo') return 0;
+            const diagonals = [[-1, -1], [-1, 1], [1, -1], [1, 1]];
+            let marked = 0;
+            diagonals.forEach(([dr, dc]) => {
+                const nr = r + dr;
+                const nc = c + dc;
+                if (nr >= 0 && nr < BOARD_SIZE && nc >= 0 && nc < BOARD_SIZE) {
+                    const target = board[nr][nc];
+                    if (!target.shipId && !target.attacked && !target.autoEmpty) {
+                        target.autoEmpty = true;
+                        marked++;
+                        if (isPlayerBoard) {
+                            state.aiShotsTaken.add(`nr,{nc}`);
+                        }
+                    }
+                }
+            });
+            return marked;
+        }
+
+        // 擊沉時若開啟禁止相鄰規則，自動將周圍 8 格標記為無船 (×)
+        function markAdjacentEmpty(board, ship, isPlayerBoard) {
+            if (!state.noAdjacent) return;
+            ship.coords.forEach(({ r, c }) => {
+                for (let dr = -1; dr <= 1; dr++) {
+                    for (let dc = -1; dc <= 1; dc++) {
+                        const nr = r + dr;
+                        const nc = c + dc;
+                        if (nr >= 0 && nr < BOARD_SIZE && nc >= 0 && nc < BOARD_SIZE) {
+                            const target = board[nr][nc];
+                            if (!target.shipId && !target.attacked) {
+                                target.autoEmpty = true;
+                                if (isPlayerBoard) {
+                                    state.aiShotsTaken.add(`nr,{nc}`);
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        }
+
+        // 部署預覽：滑鼠移入顯示綠/紅預覽
+        function handleDeployPreview(r, c) {
+            if (state.phase !== 'deploy') return;
+            clearDeployPreview();
+            const cfg = FLEET_CONFIG.find(s => s.id === state.selectedShipId);
+            if (!cfg || state.playerShips.some(s => s.id === cfg.id)) return;
+
+            const { coords, valid } = getPlacementCoords(state.playerBoard, r, c, cfg.length, state.orientation);
+            coords.forEach(({ r: nr, c: nc }) => {
+                const cellEl = el.playerBoard.querySelector(`.cell[data-r="nr"][data-c="{nc}"]`);
+                if (cellEl) {
+                    cellEl.classList.add(valid ? 'preview-valid' : 'preview-invalid');
+                }
+            });
+        }
+
+        function clearDeployPreview() {
+            el.playerBoard.querySelectorAll('.preview-valid, .preview-invalid').forEach(cellEl => {
+                cellEl.classList.remove('preview-valid', 'preview-invalid');
+            });
+        }
+
+        // 部署點擊放置船艦
+        function handleDeployClick(r, c) {
+            if (state.phase !== 'deploy') return;
+            const cfg = FLEET_CONFIG.find(s => s.id === state.selectedShipId);
+            if (!cfg || state.playerShips.some(s => s.id === cfg.id)) return;
+
+            const { coords, valid } = getPlacementCoords(state.playerBoard, r, c, cfg.length, state.orientation);
+            if (!valid) {
+                setStatusMessage(
+                    state.noAdjacent
+                        ? '無法放置在此位置（超出範圍、重疊，或違反禁止相鄰規則）！'
+                        : '無法放置在此位置（超出範圍或與其他船艦重疊）！',
+                    'warn'
+                );
+                return;
+            }
+
+            coords.forEach(({ r: nr, c: nc }) => {
+                state.playerBoard[nr][nc].shipId = cfg.id;
+            });
+
+            state.playerShips.push({
+                id: cfg.id,
+                name: cfg.name,
+                length: cfg.length,
+                color: cfg.color,
+                coords,
+                hits: 0,
+                sunk: false
+            });
+
+            // 自動選取下一艘尚未放置的船艦
+            const nextShip = FLEET_CONFIG.find(s => !state.playerShips.some(ps => ps.id === s.id));
+            if (nextShip) {
+                state.selectedShipId = nextShip.id;
+                setStatusMessage(`已放置【cfg.name】，請接著部署【{nextShip.name} (${nextShip.length}格)】。`);
+            }
+
+            renderBoards();
+            renderShipSelector();
+            renderFleetStatus();
+        }
+
+        // 切換放置方向
+        function toggleOrientation() {
+            if (state.phase !== 'deploy') return;
+            state.orientation = state.orientation === 'horizontal' ? 'vertical' : 'horizontal';
+            el.orientationLabel.textContent = state.orientation === 'horizontal' ? '水平' : '垂直';
+        }
+
+        // 隨機佈置完整艦隊（通用於玩家與 AI）
+        function placeFleetRandomly(board) {
+            const placedShips = [];
+            for (const cfg of FLEET_CONFIG) {
+                let placed = false;
+                let attempts = 0;
+                while (!placed && attempts < 1000) {
+                    attempts++;
+                    const orientation = Math.random() < 0.5 ? 'horizontal' : 'vertical';
+                    const r = Math.floor(Math.random() * BOARD_SIZE);
+                    const c = Math.floor(Math.random() * BOARD_SIZE);
+                    const { coords, valid } = getPlacementCoords(board, r, c, cfg.length, orientation);
+                    if (valid) {
+                        coords.forEach(({ r: nr, c: nc }) => {
+                            board[nr][nc].shipId = cfg.id;
+                        });
+                        placedShips.push({
+                            id: cfg.id,
+                            name: cfg.name,
+                            length: cfg.length,
+                            color: cfg.color,
+                            coords,
+                            hits: 0,
+                            sunk: false
+                        });
+                        placed = true;
+                    }
+                }
+            }
+            return placedShips;
+        }
+
+        // 取得連射模式本回合最大可選座標數
+        function getPlayerSalvoLimit() {
+            const alive = state.playerShips.filter(s => !s.sunk).length;
+            let available = 0;
+            for (let r = 0; r < BOARD_SIZE; r++) {
+                for (let c = 0; c < BOARD_SIZE; c++) {
+                    const cell = state.enemyBoard[r][c];
+                    if (!cell.attacked && !cell.autoEmpty) available++;
+                }
+            }
+            return Math.min(alive, available);
+        }
+
+        function updateSalvoUI() {
+            if (state.battleMode !== 'salvo') return;
+            const limit = getPlayerSalvoLimit();
+            el.salvoMaxCount.textContent = limit;
+            el.salvoSelectedCount.textContent = state.salvoSelection.length;
+            el.btnFireSalvo.disabled = state.turn !== 'player' || state.salvoSelection.length === 0 || state.salvoSelection.length !== limit;
+        }
+
+        // 開始戰鬥
+        function startBattle() {
+            if (state.playerShips.length !== FLEET_CONFIG.length) return;
+
+            if (state.playMode === 'pvp') {
+                if (!state.conn || !state.conn.open) {
+                    setStatusMessage('尚未連線至對手，請先建立或加入雙人房間。', 'warn');
+                    return;
+                }
+                state.localReady = true;
+                sendNet({
+                    type: 'ready',
+                    ships: state.playerShips,
+                    battleMode: state.battleMode,
+                    noAdjacent: state.noAdjacent
+                });
+                renderShipSelector();
+                if (state.remoteReady) {
+                    beginPvpBattle();
+                }
+                return;
+            }
+
+            state.phase = 'battle';
+            state.turn = 'player';
+            state.salvoSelection = [];
+            state.enemyBoard = createEmptyBoard();
+            state.enemyShips = placeFleetRandomly(state.enemyBoard);
+
+            el.deployControls.classList.add('hidden');
+            el.battleFooter.classList.remove('hidden');
+            el.battleFooter.classList.add('flex');
+            el.playerBoard.classList.remove('deploying');
+            el.enemyBoard.classList.add('active');
+
+            el.modeBadge.textContent = `模式：MODELABELS[state.battleMode]{state.noAdjacent ? ' | 禁止相鄰' : ''}`;
+
+            if (state.battleMode === 'salvo') {
+                el.salvoControls.classList.remove('hidden');
+                el.salvoControls.classList.add('flex');
+                updateSalvoUI();
+                setStatusMessage(`連射模式開始！請選取 ${getPlayerSalvoLimit()} 個座標後點擊「發射齊射」。`);
+            } else {
+                setStatusMessage('戰鬥開始！請點擊「敵方海域」選擇座標發動攻擊。');
+            }
+
+            addLog(`戰鬥開始！模式：MODELABELS[state.battleMode]，禁止相鄰：{state.noAdjacent ? '開啟' : '關閉'}`, 'text-cyan-300');
+            updatePhaseBadge('● 戰鬥中：我方回合', 'cyan');
+            renderBoards();
+            renderFleetStatus();
+        }
+
+        // 雙人連線正式開戰
+        function beginPvpBattle() {
+            state.phase = 'battle';
+            state.turn = state.isHost ? 'player' : 'ai'; // 房主先攻
+            state.salvoSelection = [];
+
+            el.deployControls.classList.add('hidden');
+            el.battleFooter.classList.remove('hidden');
+            el.battleFooter.classList.add('flex');
+            el.playerBoard.classList.remove('deploying');
+            el.enemyBoard.classList.toggle('active', state.turn === 'player');
+
+            el.modeBadge.textContent = `雙人連線：MODELABELS[state.battleMode]{state.noAdjacent ? ' | 禁止相鄰' : ''}`;
+
+            if (state.battleMode === 'salvo') {
+                el.salvoControls.classList.remove('hidden');
+                el.salvoControls.classList.add('flex');
+                updateSalvoUI();
+            }
+
+            if (state.turn === 'player') {
+                setStatusMessage('雙方皆已就緒！由你（房主）先攻，請點擊敵方海域。', 'success');
+                updatePhaseBadge('● 戰鬥中：我方回合', 'cyan');
+            } else {
+                setStatusMessage('雙方皆已就緒！等待房主發動第一波攻擊...', 'warn');
+                updatePhaseBadge('● 等待對手攻擊...', 'red');
+            }
+
+            addLog(`雙人連線戰鬥開始！模式：MODELABELS[state.battleMode]，禁止相鄰：{state.noAdjacent ? '開啟' : '關閉'}`, 'text-cyan-300');
+            renderBoards();
+            renderFleetStatus();
+        }
+
+        // 敵方棋盤點擊分流（一般/連擊 vs 連射模式）
+        function handleEnemyCellClick(r, c) {
+            if (state.phase !== 'battle' || state.turn !== 'player') return;
+            const cellData = state.enemyBoard[r][c];
+            if (cellData.attacked || cellData.autoEmpty) return;
+
+            if (state.battleMode === 'salvo') {
+                const idx = state.salvoSelection.findIndex(pt => pt.r === r && pt.c === c);
+                if (idx !== -1) {
+                    state.salvoSelection.splice(idx, 1);
+                } else {
+                    const limit = getPlayerSalvoLimit();
+                    if (state.salvoSelection.length < limit) {
+                        state.salvoSelection.push({ r, c });
+                    }
+                }
+                updateSalvoUI();
+                renderBoards();
+            } else {
+                handlePlayerSingleAttack(r, c);
+            }
+        }
+
+        // 玩家單發攻擊（標準回合制 / 連擊制）
+        function handlePlayerSingleAttack(r, c) {
+            const cellData = state.enemyBoard[r][c];
+            cellData.attacked = true;
+            state.playerShots++;
+            const coordStr = `COLS[c]{r + 1}`;
+            let isHit = false;
+
+            if (cellData.shipId) {
+                isHit = true;
+                state.playerHits++;
+                const ship = state.enemyShips.find(s => s.id === cellData.shipId);
+                ship.hits++;
+                if (ship.hits >= ship.length) {
+                    ship.sunk = true;
+                    markAdjacentEmpty(state.enemyBoard, ship, false);
+                    const sinkNote = state.noAdjacent ? '（已自動標記周圍整圈為 ×）' : '';
+                    const msg = `漂亮！你在 coordStr擊沉了敵方【{ship.name}】！sinkNote{state.battleMode === 'streak' ? '擊中！可繼續攻擊！' : ''}`;
+                    setStatusMessage(msg, 'win');
+                    addLog(msg, 'text-emerald-400 font-bold');
+                } else {
+                    const markedCount = markDiagonalEmpty(state.enemyBoard, r, c, false);
+                    const diagNote = markedCount > 0 ? '，並自動標記對角線為 ×' : '';
+                    const msg = `命中目標！你在 coordStr擊中了敵方船艦{diagNote}！${state.battleMode === 'streak' ? '擊中！可繼續攻擊！' : ''}`;
+                    setStatusMessage(msg, 'hit');
+                    addLog(msg, 'text-red-400');
+                }
+            } else {
+                const msg = `未擊中：你在 ${coordStr} 的砲擊只激起了水花。`;
+                setStatusMessage(msg);
+                addLog(msg, 'text-slate-400');
+            }
+
+            updateStats();
+            renderBoards();
+            renderFleetStatus();
+
+            if (checkGameOver()) return;
+
+            // 連擊制且擊中或擊沉則繼續玩家回合
+            if (state.battleMode === 'streak' && isHit) {
+                if (state.playMode === 'pvp') {
+                    sendNet({ type: 'attack', r, c });
+                }
+                updatePhaseBadge('● 連擊！我方繼續開火', 'emerald');
+                return;
+            }
+
+            if (state.playMode === 'pvp') {
+                sendNet({ type: 'attack', r, c });
+                state.turn = 'ai';
+                el.enemyBoard.classList.remove('active');
+                updatePhaseBadge('● 等待對手攻擊...', 'red');
+                return;
+            }
+
+            // 切換至 AI 回合
+            state.turn = 'ai';
+            el.enemyBoard.classList.remove('active');
+            updatePhaseBadge('● 敵方回合中...', 'red');
+            setTimeout(aiTurn, 650);
+        }
+
+        // 玩家連射模式齊射
+        function handlePlayerSalvoFire() {
+            if (state.phase !== 'battle' || state.turn !== 'player' || state.battleMode !== 'salvo') return;
+            const limit = getPlayerSalvoLimit();
+            if (state.salvoSelection.length !== limit) return;
+
+            const targets = state.salvoSelection.map(pt => ({ r: pt.r, c: pt.c }));
+            let hits = 0;
+            let misses = 0;
+            const sunkNames = [];
+            const coordsText = targets.map(({ r, c }) => `COLS[c]{r + 1}`).join('、');
+
+            targets.forEach(({ r, c }) => {
+                const cellData = state.enemyBoard[r][c];
+                cellData.attacked = true;
+                cellData.salvoFired = true; // 中性標記，不逐格揭露紅白點
+                state.playerShots++;
+
+                if (cellData.shipId) {
+                    hits++;
+                    state.playerHits++;
+                    const ship = state.enemyShips.find(s => s.id === cellData.shipId);
+                    ship.hits++;
+                    if (ship.hits >= ship.length && !ship.sunk) {
+                        ship.sunk = true;
+                        markAdjacentEmpty(state.enemyBoard, ship, false);
+                        sunkNames.push(ship.name);
+                    }
+                } else {
+                    misses++;
+                }
+            });
+
+            state.salvoSelection = [];
+            const sunkMsg = sunkNames.length > 0 ? `，並擊沉了敵方【${sunkNames.join('、')}】！` : '。';
+            const report = `我方齊射（coordsText）：{hits} 發擊中，misses發落空{sunkMsg}`;
+            setStatusMessage(report, hits > 0 ? 'win' : 'normal');
+            addLog(report, hits > 0 ? 'text-amber-300 font-bold' : 'text-slate-400');
+
+            updateStats();
+            updateSalvoUI();
+            renderBoards();
+            renderFleetStatus();
+
+            if (checkGameOver()) {
+                if (state.playMode === 'pvp') sendNet({ type: 'salvo', targets });
+                return;
+            }
+
+            if (state.playMode === 'pvp') {
+                sendNet({ type: 'salvo', targets });
+                state.turn = 'ai';
+                el.enemyBoard.classList.remove('active');
+                updatePhaseBadge('● 等待對手齊射...', 'red');
+                return;
+            }
+
+            state.turn = 'ai';
+            el.enemyBoard.classList.remove('active');
+            updatePhaseBadge('● 敵方齊射中...', 'red');
+            setTimeout(aiSalvoTurn, 750);
+        }
+
+        // AI 挑選單一未攻擊目標 (Hunt & Target)
+        function pickAiTarget() {
+            let r, c, key;
+            while (state.aiTargetQueue.length > 0) {
+                const next = state.aiTargetQueue.shift();
+                key = `next.r,{next.c}`;
+                if (!state.aiShotsTaken.has(key) && !state.playerBoard[next.r][next.c].autoEmpty) {
+                    return { r: next.r, c: next.c, key };
+                }
+            }
+            let tries = 0;
+            do {
+                r = Math.floor(Math.random() * BOARD_SIZE);
+                c = Math.floor(Math.random() * BOARD_SIZE);
+                key = `r,{c}`;
+                tries++;
+            } while ((state.aiShotsTaken.has(key) || state.playerBoard[r][c].autoEmpty) && tries < 500);
+            return { r, c, key };
+        }
+
+        function enqueueAiNeighbors(r, c) {
+            state.aiMode = 'target';
+            const dirs = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+            dirs.forEach(([dr, dc]) => {
+                const nr = r + dr;
+                const nc = c + dc;
+                if (nr >= 0 && nr < BOARD_SIZE && nc >= 0 && nc < BOARD_SIZE) {
+                    const nKey = `nr,{nc}`;
+                    if (!state.aiShotsTaken.has(nKey) && !state.playerBoard[nr][nc].autoEmpty) {
+                        state.aiTargetQueue.push({ r: nr, c: nc });
+                    }
+                }
+            });
+        }
+
+        // 電腦 AI 單發回合（標準 / 連擊制）
+        function aiTurn() {
+            if (state.phase !== 'battle') return;
+
+            const { r, c, key } = pickAiTarget();
+            state.aiShotsTaken.add(key);
+            const cellData = state.playerBoard[r][c];
+            cellData.attacked = true;
+            const coordStr = `COLS[c]{r + 1}`;
+            let isHit = false;
+
+            if (cellData.shipId) {
+                isHit = true;
+                const ship = state.playerShips.find(s => s.id === cellData.shipId);
+                ship.hits++;
+
+                if (ship.hits >= ship.length) {
+                    ship.sunk = true;
+                    markAdjacentEmpty(state.playerBoard, ship, true);
+                    const sinkNote = state.noAdjacent ? '（已自動標記周圍整圈為 ×）' : '';
+                    const msg = `警告！敵方在 coordStr擊沉了你的【{ship.name}】！sinkNote{state.battleMode === 'streak' ? '敵方獲得連擊！' : ''}`;
+                    setStatusMessage(msg, 'hit');
+                    addLog(msg, 'text-red-400 font-bold');
+                } else {
+                    const markedCount = markDiagonalEmpty(state.playerBoard, r, c, true);
+                    const diagNote = markedCount > 0 ? '，並自動標記對角線為 ×' : '';
+                    const msg = `警報！敵方在 coordStr擊中了你的【{ship.name}】diagNote！{state.battleMode === 'streak' ? '敵方獲得連擊！' : ''}`;
+                    setStatusMessage(msg, 'warn');
+                    addLog(msg, 'text-amber-300');
+                    enqueueAiNeighbors(r, c);
+                }
+            } else {
+                const msg = `敵方攻擊了 ${coordStr}，但沒有擊中你的船艦。`;
+                setStatusMessage(msg);
+                addLog(msg, 'text-slate-400');
+            }
+
+            renderBoards();
+            renderFleetStatus();
+
+            if (checkGameOver()) return;
+
+            // 連擊制且 AI 擊中或擊沉則繼續 AI 回合（保持適當延遲讓玩家看清動畫與戰報）
+            if (state.battleMode === 'streak' && isHit) {
+                updatePhaseBadge('● 敵方連擊中...', 'red');
+                setTimeout(aiTurn, 750);
+                return;
+            }
+
+            // 回到玩家回合
+            state.turn = 'player';
+            el.enemyBoard.classList.add('active');
+            updatePhaseBadge('● 戰鬥中：我方回合', 'cyan');
+        }
+
+        // 電腦 AI 連射回合 (Salvo Mode)
+        function aiSalvoTurn() {
+            if (state.phase !== 'battle') return;
+
+            const aliveCount = state.enemyShips.filter(s => !s.sunk).length;
+            let available = 0;
+            for (let r = 0; r < BOARD_SIZE; r++) {
+                for (let c = 0; c < BOARD_SIZE; c++) {
+                    if (!state.aiShotsTaken.has(`r,{c}`) && !state.playerBoard[r][c].autoEmpty) {
+                        available++;
+                    }
+                }
+            }
+            const shotCount = Math.min(aliveCount, available);
+            let hits = 0;
+            let misses = 0;
+            const sunkNames = [];
+
+            for (let i = 0; i < shotCount; i++) {
+                const { r, c, key } = pickAiTarget();
+                state.aiShotsTaken.add(key);
+                const cellData = state.playerBoard[r][c];
+                cellData.attacked = true;
+
+                if (cellData.shipId) {
+                    hits++;
+                    const ship = state.playerShips.find(s => s.id === cellData.shipId);
+                    ship.hits++;
+                    if (ship.hits >= ship.length && !ship.sunk) {
+                        ship.sunk = true;
+                        markAdjacentEmpty(state.playerBoard, ship, true);
+                        sunkNames.push(ship.name);
+                    } else {
+                        enqueueAiNeighbors(r, c);
+                    }
+                } else {
+                    misses++;
+                }
+            }
+
+            const sunkMsg = sunkNames.length > 0 ? `，擊沉了你的【${sunkNames.join('、')}】！` : '。';
+            const report = `敵方齊射（shotCount發）：{hits} 發擊中，misses發落空{sunkMsg}`;
+            setStatusMessage(report, hits > 0 ? 'warn' : 'normal');
+            addLog(report, hits > 0 ? 'text-red-400 font-bold' : 'text-slate-400');
+
+            renderBoards();
+            renderFleetStatus();
+
+            if (checkGameOver()) return;
+
+            state.turn = 'player';
+            el.enemyBoard.classList.add('active');
+            updatePhaseBadge('● 戰鬥中：我方回合', 'cyan');
+            updateSalvoUI();
+        }
+
+        // 檢查遊戲勝負
+        function checkGameOver() {
+            const enemyAllSunk = state.enemyShips.every(s => s.sunk);
+            const playerAllSunk = state.playerShips.every(s => s.sunk);
+
+            if (!enemyAllSunk && !playerAllSunk) return false;
+
+            state.phase = 'gameover';
+            el.enemyBoard.classList.remove('active');
+
+            const rate = state.playerShots === 0 ? 0 : Math.round((state.playerHits / state.playerShots) * 100);
+            el.finalShots.textContent = state.playerShots;
+            el.finalAccuracy.textContent = `${rate}%`;
+
+            if (enemyAllSunk) {
+                el.modalIcon.textContent = '🏆';
+                el.modalTitle.textContent = '海域制霸！我方勝利';
+                el.modalSubtitle.textContent = '你成功擊沉了敵方全數 5 艘船艦！';
+                updatePhaseBadge('● 遊戲結束：勝利', 'emerald');
+                addLog('【勝負結果】我方全數擊沉敵艦，贏得勝利！', 'text-emerald-400 font-black');
+            } else {
+                el.modalIcon.textContent = '💥';
+                el.modalTitle.textContent = '全艦覆沒！敵方勝利';
+                el.modalSubtitle.textContent = '我方艦隊已全數沉沒，請重整旗鼓再戰一局。';
+                updatePhaseBadge('● 遊戲結束：戰敗', 'red');
+                addLog('【勝負結果】我方艦隊全數沉沒，戰敗。', 'text-red-400 font-black');
+            }
+
+            el.gameOverModal.classList.remove('hidden');
+            el.gameOverModal.classList.add('flex');
+            return true;
+        }
+
+        // 綁定控制項事件
+        document.querySelectorAll('input[name="battleMode"]').forEach(radio => {
+            radio.addEventListener('change', (e) => {
+                state.battleMode = e.target.value;
+                el.modeBadge.textContent = `模式：MODELABELS[state.battleMode]{state.noAdjacent ? ' | 禁止相鄰' : ''}`;
+            });
+        });
+
+        el.chkNoAdjacent.addEventListener('change', (e) => {
+            state.noAdjacent = e.target.checked;
+            el.modeBadge.textContent = `模式：MODELABELS[state.battleMode]{state.noAdjacent ? ' | 禁止相鄰' : ''}`;
+            // 切換禁止相鄰規則時清空已部署棋盤，確保規則一致
+            state.playerBoard = createEmptyBoard();
+            state.playerShips = [];
+            state.selectedShipId = FLEET_CONFIG[0].id;
+            setStatusMessage(`已${state.noAdjacent ? '開啟' : '關閉'}「禁止相鄰規則」，請重新部署艦隊。`, 'warn');
+            renderBoards();
+            renderShipSelector();
+            renderFleetStatus();
+        });
+
+        el.btnRotate.addEventListener('click', toggleOrientation);
+
+        el.btnRandom.addEventListener('click', () => {
+            if (state.phase !== 'deploy') return;
+            state.playerBoard = createEmptyBoard();
+            state.playerShips = placeFleetRandomly(state.playerBoard);
+            setStatusMessage('已完成隨機佈置！你可以點擊「開始戰鬥」或再按一次重新隨機。', 'success');
+            renderBoards();
+            renderShipSelector();
+            renderFleetStatus();
+        });
+
+        el.btnClear.addEventListener('click', () => {
+            if (state.phase !== 'deploy') return;
+            state.playerBoard = createEmptyBoard();
+            state.playerShips = [];
+            state.selectedShipId = FLEET_CONFIG[0].id;
+            setStatusMessage('已清空棋盤，請重新部署你的 5 艘船艦。');
+            renderBoards();
+            renderShipSelector();
+            renderFleetStatus();
+        });
+
+        el.btnStart.addEventListener('click', startBattle);
+
+        el.btnClearSalvo.addEventListener('click', () => {
+            state.salvoSelection = [];
+            updateSalvoUI();
+            renderBoards();
+        });
+
+        el.btnFireSalvo.addEventListener('click', handlePlayerSalvoFire);
+
+        el.btnRestartMid.addEventListener('click', resetGame);
+        el.btnPlayAgain.addEventListener('click', resetGame);
+
+        // ===== 雙人連線 (PeerJS) 邏輯 =====
+        function setConnStatus(text, dotColor = 'bg-slate-500') {
+            el.connectionStatus.innerHTML = `<span class="w-2.5 h-2.5 rounded-full dotColor"></span><span>{text}</span>`;
+        }
+
+        function sendNet(payload) {
+            if (state.conn && state.conn.open) {
+                state.conn.send(payload);
+            }
+        }
+
+        function disconnectPeer() {
+            if (state.conn) {
+                try { state.conn.close(); } catch (e) {}
+                state.conn = null;
+            }
+            if (state.peer) {
+                try { state.peer.destroy(); } catch (e) {}
+                state.peer = null;
+            }
+        }
+
+        function copyTextFallback(text) {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            document.body.appendChild(ta);
+            ta.select();
+            try { document.execCommand('copy'); } catch (e) {}
+            document.body.removeChild(ta);
+        }
+
+        function bindConnectionEvents(conn) {
+            state.conn = conn;
+            conn.on('open', () => {
+                setConnStatus(`已連線！房號：state.roomId（{state.isHost ? '你是房主' : '你是訪客'}）`, 'bg-emerald-400');
+                setStatusMessage('雙人連線成功！請雙方各自部署 5 艘船艦並點擊「準備就緒」。', 'success');
+                resetGame();
+            });
+
+            conn.on('data', (data) => {
+                if (!data || !data.type) return;
+                if (data.type === 'ready') {
+                    // 接收對手艦隊配置（僅在本地記憶體中用於判定勝負與擊沉顯示）
+                    state.remoteReady = true;
+                    state.enemyBoard = createEmptyBoard();
+                    state.enemyShips = data.ships.map(s => ({
+                        ...s,
+                        hits: 0,
+                        sunk: false
+                    }));
+                    state.enemyShips.forEach(ship => {
+                        ship.coords.forEach(({ r, c }) => {
+                            state.enemyBoard[r][c].shipId = ship.id;
+                        });
+                    });
+                    if (!state.isHost) {
+                        state.battleMode = data.battleMode;
+                        state.noAdjacent = data.noAdjacent;
+                    }
+                    if (state.localReady) {
+                        beginPvpBattle();
+                    } else {
+                        setStatusMessage('對手已準備就緒！請盡快完成部署並點擊「準備就緒」。', 'warn');
+                    }
+                } else if (data.type === 'attack') {
+                    handleRemoteAttack(data.r, data.c);
+                } else if (data.type === 'salvo') {
+                    handleRemoteSalvo(data.targets);
+                }
+            });
+
+            conn.on('close', () => {
+                setConnStatus('對手已離線', 'bg-red-500');
+                setStatusMessage('對手已斷線，請重新建立房間或切換回單人 AI 模式。', 'warn');
+            });
+        }
+
+        function handleRemoteAttack(r, c) {
+            const cellData = state.playerBoard[r][c];
+            cellData.attacked = true;
+            const coordStr = `COLS[c]{r + 1}`;
+            let isHit = false;
+
+            if (cellData.shipId) {
+                isHit = true;
+                const ship = state.playerShips.find(s => s.id === cellData.shipId);
+                ship.hits++;
+                if (ship.hits >= ship.length) {
+                    ship.sunk = true;
+                    markAdjacentEmpty(state.playerBoard, ship, true);
+                    const sinkNote = state.noAdjacent ? '（已自動標記周圍整圈為 ×）' : '';
+                    const msg = `警告！對手在 coordStr擊沉了你的【{ship.name}】！sinkNote{state.battleMode === 'streak' ? '對手獲得連擊！' : ''}`;
+                    setStatusMessage(msg, 'hit');
+                    addLog(msg, 'text-red-400 font-bold');
+                } else {
+                    const markedCount = markDiagonalEmpty(state.playerBoard, r, c, true);
+                    const diagNote = markedCount > 0 ? '，並自動標記對角線為 ×' : '';
+                    const msg = `警報！對手在 coordStr擊中了你的【{ship.name}】diagNote！{state.battleMode === 'streak' ? '對手獲得連擊！' : ''}`;
+                    setStatusMessage(msg, 'warn');
+                    addLog(msg, 'text-amber-300');
+                }
+            } else {
+                const msg = `對手攻擊了 ${coordStr}，但沒有擊中你的船艦。`;
+                setStatusMessage(msg);
+                addLog(msg, 'text-slate-400');
+            }
+
+            renderBoards();
+            renderFleetStatus();
+            if (checkGameOver()) return;
+
+            if (state.battleMode === 'streak' && isHit) {
+                updatePhaseBadge('● 對手連擊中...', 'red');
+                return;
+            }
+
+            state.turn = 'player';
+            el.enemyBoard.classList.add('active');
+            updatePhaseBadge('● 戰鬥中：我方回合', 'cyan');
+        }
+
+        function handleRemoteSalvo(targets) {
+            let hits = 0;
+            let misses = 0;
+            const sunkNames = [];
+
+            targets.forEach(({ r, c }) => {
+                const cellData = state.playerBoard[r][c];
+                cellData.attacked = true;
+                if (cellData.shipId) {
+                    hits++;
+                    const ship = state.playerShips.find(s => s.id === cellData.shipId);
+                    ship.hits++;
+                    if (ship.hits >= ship.length && !ship.sunk) {
+                        ship.sunk = true;
+                        markAdjacentEmpty(state.playerBoard, ship, true);
+                        sunkNames.push(ship.name);
+                    }
+                } else {
+                    misses++;
+                }
+            });
+
+            const sunkMsg = sunkNames.length > 0 ? `，擊沉了你的【${sunkNames.join('、')}】！` : '。';
+            const report = `對手齊射（targets.length發）：{hits} 發擊中，misses發落空{sunkMsg}`;
+            setStatusMessage(report, hits > 0 ? 'warn' : 'normal');
+            addLog(report, hits > 0 ? 'text-red-400 font-bold' : 'text-slate-400');
+
+            renderBoards();
+            renderFleetStatus();
+            if (checkGameOver()) return;
+
+            state.turn = 'player';
+            el.enemyBoard.classList.add('active');
+            updatePhaseBadge('● 戰鬥中：我方回合', 'cyan');
+            updateSalvoUI();
+        }
+
+        el.btnModeAI.addEventListener('click', () => {
+            disconnectPeer();
+            state.playMode = 'ai';
+            state.isHost = false;
+            setConnStatus('目前為單人模式（對戰電腦 AI）', 'bg-slate-500');
+            resetGame();
+        });
+
+        el.btnHostRoom.addEventListener('click', () => {
+            disconnectPeer();
+            state.playMode = 'pvp';
+            state.isHost = true;
+            const code = Math.random().toString(36).substring(2, 8).toUpperCase();
+            state.roomId = code;
+            setConnStatus(`建立房間中... 房號：${code}`, 'bg-amber-400');
+
+            const peer = new Peer(`battleship-${code}`);
+            state.peer = peer;
+
+            peer.on('open', () => {
+                copyTextFallback(code);
+                setConnStatus(`等待對手加入... 房號：${code}（已複製）`, 'bg-amber-400');
+                setStatusMessage(`已建立雙人房間！請將房號【${code}】傳給朋友（已自動複製）。`, 'success');
+            });
+
+            peer.on('connection', (conn) => {
+                bindConnectionEvents(conn);
+            });
+
+            peer.on('error', (err) => {
+                setConnStatus(`連線錯誤：${err.type}`, 'bg-red-500');
+                setStatusMessage('建立房間失敗，請稍後再試或改用其他房號。', 'warn');
+            });
+        });
+
+        el.btnJoinRoom.addEventListener('click', () => {
+            const code = el.inputRoomId.value.trim().toUpperCase();
+            if (!code || code.length < 4) {
+                setStatusMessage('請先輸入有效的 6 碼房號！', 'warn');
+                return;
+            }
+            disconnectPeer();
+            state.playMode = 'pvp';
+            state.isHost = false;
+            state.roomId = code;
+            setConnStatus(`正在連線至房間 ${code}...`, 'bg-amber-400');
+
+            const peer = new Peer();
+            state.peer = peer;
+
+            peer.on('open', () => {
+                const conn = peer.connect(`battleship-${code}`, { reliable: true });
+                bindConnectionEvents(conn);
+            });
+
+            peer.on('error', (err) => {
+                setConnStatus(`連線失敗：${err.type}`, 'bg-red-500');
+                setStatusMessage('找不到該房間或連線逾時，請確認房號是否正確。', 'warn');
+            });
+        });
+
+        // 鍵盤快捷鍵：R 鍵旋轉方向
+        window.addEventListener('keydown', (e) => {
+            if ((e.key === 'r' || e.key === 'R') && state.phase === 'deploy') {
+                toggleOrientation();
+            }
+        });
+
+        // 初始化啟動
+        window.addEventListener('DOMContentLoaded', () => {
+            initCoords();
+            resetGame();
+        });
+    </script>
+</body>
+</html>
+
